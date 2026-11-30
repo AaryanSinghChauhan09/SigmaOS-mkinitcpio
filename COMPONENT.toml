@@ -1,16 +1,9 @@
 [component]
-name = "SigmaOS-mkinitcpio"
-tier = 2
-stability = "scaffold"
-language = "rust"
-description = "SigmaOS SigmaOS-mkinitcpio component"
-upstream = []
-
-[contract]
-provides = ["component"]
-depends_on = []
-
-[maturity]
-status = "Implemented"
-test_evidence = "Compiles and passes AAA unit tests"
-next_milestone = "Hardware and runtime integration"
+name = "mkinitcpio"
+description = "Initramfs generation with hooks"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+category = "system"
+provides = ["initramfs-hooks", "compression", "presets"]
+depends = []
+entrypoint = "sigmaos-mkinitcpio"

@@ -1,16 +1,31 @@
 # SigmaOS-mkinitcpio
 
-SigmaOS SigmaOS-mkinitcpio component
+Initramfs generation with hooks for SigmaOS.
 
-- **Category:** Components
-- **Engine:** component
-- **Language:** Rust
+## Features
 
-## Build & Test
+- **Hook System**: Early, preinstall, install, postinstall, cleanup hooks
+- **Compression**: Gzip, Bzip2, XZ, LZMA, LZOP, Zstd, or no compression
+- **Presets**: Predefined initramfs configurations per kernel
+- **Default Hooks**: base, udev, autodetect, modconf, block, filesystems, keyboard, keymap, consolefont
+- **Hook Dependencies**: Track hook dependencies for proper ordering
+- **JSON Persistence**: `$XDG_STATE_HOME/sigmaos/mkinitcpio.json`
 
-```sh
-cargo build
-cargo test
+## CLI
+
+```
+sigmaos-mkinitcpio add-hook <id> <name> <type> <script>
+sigmaos-mkinitcpio remove-hook <id>
+sigmaos-mkinitcpio list-hooks
+sigmaos-mkinitcpio add-preset <id> <name> <kernel> <hooks> <compression> <output> <config>
+sigmaos-mkinitcpio remove-preset <id>
+sigmaos-mkinitcpio list-presets
+sigmaos-mkinitcpio default-hooks
+sigmaos-mkinitcpio path
 ```
 
-Part of the SigmaOS multi-repository component ecosystem.
+## See Also
+
+- [SigmaOS-initramfs](https://github.com/AaryanSinghChauhan09/SigmaOS-initramfs)
+- [SigmaOS-dracut](https://github.com/AaryanSinghChauhan09/SigmaOS-dracut)
+- [SigmaOS-kernel](https://github.com/AaryanSinghChauhan09/SigmaOS-kernel)
