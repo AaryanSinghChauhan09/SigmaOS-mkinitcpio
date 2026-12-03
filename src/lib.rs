@@ -11,6 +11,10 @@ use std::fs;
 use std::path::PathBuf;
 use thiserror::Error;
 
+pub mod image;
+
+pub use image::{build_cpio, build_initramfs, collect_dir, compress, InitramfsEntry};
+
 #[derive(Debug, Error)]
 pub enum MkinitcpioError {
     #[error("I/O error: {0}")]
@@ -21,6 +25,8 @@ pub enum MkinitcpioError {
     HookNotFound(String),
     #[error("Preset not found: {0}")]
     PresetNotFound(String),
+    #[error("Invalid spec: {0}")]
+    InvalidSpec(String),
 }
 
 /// Compression type.
@@ -33,6 +39,21 @@ pub enum Compression {
     Lzop,
     Zstd,
     None,
+}
+
+impl Compression {
+    /// Compressor name understood by [`image::compress`].
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Gzip => "gzip",
+            Self::Bzip2 => "bzip2",
+            Self::Xz => "xz",
+            Self::Zstd => "zstd",
+            Self::None => "none",
+            // No external compressor wired for these yet.
+            Self::Lzma | Self::Lzop => "none",
+        }
+    }
 }
 
 /// Hook type.
