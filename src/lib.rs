@@ -477,6 +477,78 @@ impl MkinitcpioConfig {
     }
 }
 
+/// One preset entry parsed from a `.preset` file.
+#[derive(Debug, Clone)]
+pub struct PresetEntry {
+    /// Preset name (e.g. `linux`, `linux-fallback`).
+    pub name: String,
+    /// mkinitcpio.conf path for this preset.
+    pub config: PathBuf,
+    /// Output image path.
+    pub image: PathBuf,
+    /// Extra mkinitcpio options (e.g. `-S autodetect`); currently
+    /// recorded but not applied.
+    pub options: String,
+}
+
+/// Parse a `.preset` file (Arch mkinitcpio format).
+///
+/// Handles `PRESETS=('a' 'b')`, `ALL_config`/`default_config` fallbacks,
+/// and per-preset `<name>_config`/`_image`/`_options` keys, with or
+/// without shell quoting. Preset names may contain dashes.
+pub fn parse_preset_file(text: &str) -> Vec<PresetEntry> {
+    // First pass: collect raw assignments.
+    let mut presets: Vec<String> = Vec::new();
+    let mut fields: HashMap<String, String> = HashMap::new();
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        // Strip all single quotes from the key (`'linux-fallback'_config`).
+        let key: String = key.chars().filter(|c| *c != '\'').collect();
+        let key = key.trim().to_string();
+        let val = val.trim().trim_matches('\'').to_string();
+        if key == "PRESETS" {
+            // PRESETS=('a' 'b') — extract quoted names.
+            for part in val.split(|c: char| c == '(' || c == ')' || c.is_whitespace()) {
+                let p = part.trim_matches('\'');
+                if !p.is_empty() {
+                    presets.push(p.to_string());
+                }
+            }
+            continue;
+        }
+        fields.insert(key, val);
+    }
+
+    let get = |k: &str| fields.get(k).cloned();
+    let all_config = get("ALL_config").or_else(|| get("default_config"));
+    let all_image = get("ALL_image").or_else(|| get("default_image"));
+
+    presets
+        .into_iter()
+        .map(|name| {
+            let config = get(&format!("{name}_config"))
+                .or_else(|| all_config.clone())
+                .unwrap_or_else(|| "/etc/mkinitcpio.conf".to_string());
+            let image = get(&format!("{name}_image"))
+                .or_else(|| all_image.clone())
+                .unwrap_or_else(|| format!("/boot/initramfs-{name}.img"));
+            let options = get(&format!("{name}_options")).unwrap_or_default();
+            PresetEntry {
+                name,
+                config: PathBuf::from(config),
+                image: PathBuf::from(image),
+                options,
+            }
+        })
+        .collect()
+}
+
 /// Recursively find a kernel module file by name under `root`.
 ///
 /// Matches exact names and `<name>.ko*` variants (e.g. `ext4.ko.xz`).
@@ -836,6 +908,28 @@ mod tests {
         let inst = tmp.path().join("hook.install");
         std::fs::write(&inst, "build() { return 3; }\n").unwrap();
         assert!(run_hook_install("hook", &script, &staging).is_err());
+    }
+
+    #[test]
+    fn preset_file_parses_arch_format() {
+        let text = "# mkinitcpio preset\n\
+                    PRESETS=('linux' 'linux-fallback')\n\
+                    ALL_config='/etc/mkinitcpio.conf'\n\
+                    default_image='/boot/initramfs-linux.img'\n\n\
+                    'linux-fallback'_config='/etc/mkinitcpio.conf'\n\
+                    'linux-fallback'_image='/boot/initramfs-linux-fallback.img'\n\
+                    'linux-fallback'_options='-S autodetect'\n";
+        let entries = parse_preset_file(text);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "linux");
+        assert_eq!(entries[0].config, PathBuf::from("/etc/mkinitcpio.conf"));
+        assert_eq!(entries[0].image, PathBuf::from("/boot/initramfs-linux.img"));
+        assert_eq!(entries[1].name, "linux-fallback");
+        assert_eq!(
+            entries[1].image,
+            PathBuf::from("/boot/initramfs-linux-fallback.img")
+        );
+        assert_eq!(entries[1].options, "-S autodetect");
     }
 
     #[test]

@@ -1,6 +1,4 @@
-use sigmaos_mkinitcpio::{
-    Compression, Hook, HookType, MkinitcpioConfig, MkinitcpioManager, Preset,
-};
+use sigmaos_mkinitcpio::{Compression, Hook, HookType, MkinitcpioManager, Preset};
 use std::path::PathBuf;
 use std::process;
 
@@ -131,10 +129,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "build" => {
             // build [--conf <mkinitcpio.conf>] [--out <image>]
+            //       [--preset <name>]  (mkinitcpio -p; builds every preset
+            //                           in <dir>/<name>.preset)
+            let preset_dir = std::env::var_os("SIGMAOS_MKINITCPIO_PRESET_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/etc/mkinitcpio.d"));
             let mut conf = std::env::var_os("SIGMAOS_MKINITCPIO_CONF")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("/etc/mkinitcpio.conf"));
             let mut out = PathBuf::from("initramfs.img");
+            let mut preset: Option<String> = None;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -146,17 +150,53 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         out = PathBuf::from(&args[i + 1]);
                         i += 2;
                     }
+                    "--preset" | "-p" => {
+                        preset = Some(args[i + 1].clone());
+                        i += 2;
+                    }
                     other => {
                         eprintln!("Unknown build option: {other}");
                         process::exit(1);
                     }
                 }
             }
-            let text = std::fs::read_to_string(&conf)
-                .map_err(|e| format!("cannot read {}: {e}", conf.display()))?;
-            let cfg = MkinitcpioConfig::parse(&text);
-            mgr.build(&cfg, &out)?;
-            println!("Initramfs written to {}", out.display());
+
+            if let Some(p) = preset {
+                // Resolve the preset file: explicit path or <dir>/<name>.preset.
+                let pfile = {
+                    let direct = PathBuf::from(&p);
+                    if direct.is_file() {
+                        direct
+                    } else {
+                        preset_dir.join(format!("{p}.preset"))
+                    }
+                };
+                let text = std::fs::read_to_string(&pfile)
+                    .map_err(|e| format!("cannot read {}: {e}", pfile.display()))?;
+                let entries = sigmaos_mkinitcpio::parse_preset_file(&text);
+                if entries.is_empty() {
+                    eprintln!("No presets defined in {}", pfile.display());
+                    process::exit(1);
+                }
+                for entry in &entries {
+                    let ctext = std::fs::read_to_string(&entry.config)
+                        .map_err(|e| format!("cannot read {}: {e}", entry.config.display()))?;
+                    let cfg = sigmaos_mkinitcpio::MkinitcpioConfig::parse(&ctext);
+                    mgr.build(&cfg, &entry.image)?;
+                    println!(
+                        "Preset '{}' -> {} (config {})",
+                        entry.name,
+                        entry.image.display(),
+                        entry.config.display()
+                    );
+                }
+            } else {
+                let text = std::fs::read_to_string(&conf)
+                    .map_err(|e| format!("cannot read {}: {e}", conf.display()))?;
+                let cfg = sigmaos_mkinitcpio::MkinitcpioConfig::parse(&text);
+                mgr.build(&cfg, &out)?;
+                println!("Initramfs written to {}", out.display());
+            }
         }
         "path" => println!("{}", state_path().display()),
         _ => {
