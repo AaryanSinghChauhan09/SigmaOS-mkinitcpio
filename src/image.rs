@@ -99,7 +99,7 @@ pub fn build_cpio(entries: &[InitramfsEntry]) -> Result<Vec<u8>, MkinitcpioError
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
 
     let mut buf: Vec<u8> = Vec::new();
-    let mut write_entry = |name: &str, data: &[u8], mode: u32, ino: u32, buf: &mut Vec<u8>| {
+    let write_entry = |name: &str, data: &[u8], mode: u32, ino: u32, buf: &mut Vec<u8>| {
         // newc header: 6 magic + 13 fields of 8 hex chars
         let fields = [
             ino,                   // ino
@@ -123,17 +123,16 @@ pub fn build_cpio(entries: &[InitramfsEntry]) -> Result<Vec<u8>, MkinitcpioError
         buf.extend_from_slice(name.as_bytes());
         buf.push(0);
         // pad to 4-byte boundary
-        while buf.len() % 4 != 0 {
+        while !buf.len().is_multiple_of(4) {
             buf.push(0);
         }
         buf.extend_from_slice(data);
-        while buf.len() % 4 != 0 {
+        while !buf.len().is_multiple_of(4) {
             buf.push(0);
         }
     };
 
-    let mut ino = 1u32;
-    for e in &sorted {
+    for (ino, e) in (1u32..).zip(sorted.iter()) {
         let data = std::fs::read(&e.source).map_err(|err| {
             MkinitcpioError::Io(std::io::Error::new(
                 err.kind(),
@@ -141,11 +140,10 @@ pub fn build_cpio(entries: &[InitramfsEntry]) -> Result<Vec<u8>, MkinitcpioError
             ))
         })?;
         write_entry(&e.path, &data, e.mode, ino, &mut buf);
-        ino += 1;
     }
     write_entry("TRAILER!!!", &[], 0, 0, &mut buf);
     // trailer padding to 512-byte block
-    while buf.len() % 512 != 0 {
+    while !buf.len().is_multiple_of(512) {
         buf.push(0);
     }
     Ok(buf)
@@ -187,10 +185,10 @@ pub fn compress(data: &[u8], algorithm: &str) -> Result<Vec<u8>, MkinitcpioError
         .map_err(MkinitcpioError::Io)?;
     let out = child.wait_with_output().map_err(MkinitcpioError::Io)?;
     if !out.status.success() {
-        return Err(MkinitcpioError::Io(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            format!("compressor `{prog}` failed: {}", out.status),
-        )));
+        return Err(MkinitcpioError::Io(std::io::Error::other(format!(
+            "compressor `{prog}` failed: {}",
+            out.status
+        ))));
     }
     Ok(out.stdout)
 }

@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 pub mod image;
@@ -290,6 +290,88 @@ impl MkinitcpioManager {
         Ok(plan)
     }
 
+    /// Build an initramfs image from a parsed `mkinitcpio.conf`.
+    ///
+    /// Assembles a staging tree from the config:
+    /// - `HOOKS` → hook scripts copied to `hooks/<name>` (resolved from
+    ///   the hook registry, falling back to the conventional
+    ///   `/usr/lib/initcpio/hooks/<name>` path)
+    /// - `MODULES` → kernel modules located under the modules root
+    ///   (`$SIGMAOS_MODULES_DIR`, default `/lib/modules`)
+    /// - `BINARIES` → resolved via `PATH` into `bin/`
+    /// - `FILES` → `src`, `src=dest`, or `src:dest` copies
+    ///
+    /// The tree is packed as a newc cpio archive and compressed with
+    /// `cfg.compression` (default `zstd`), written to `out`.
+    pub fn build(&self, cfg: &MkinitcpioConfig, out: &Path) -> Result<(), MkinitcpioError> {
+        let staging =
+            std::env::temp_dir().join(format!("sigmaos-initramfs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&staging);
+        std::fs::create_dir_all(&staging)?;
+
+        for name in cfg.effective_hooks() {
+            if name.contains('/') || name.split('/').any(|c| c == "..") {
+                return Err(MkinitcpioError::InvalidSpec(format!(
+                    "invalid hook name: {name}"
+                )));
+            }
+            let script = self
+                .hooks
+                .get(&name)
+                .map(|h| h.script_path.clone())
+                .unwrap_or_else(|| PathBuf::from(format!("/usr/lib/initcpio/hooks/{name}")));
+            if script.is_file() {
+                let dest = staging.join("hooks").join(&name);
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::copy(&script, &dest)?;
+            }
+        }
+
+        let modules_root = std::env::var_os("SIGMAOS_MODULES_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/lib/modules"));
+        for m in &cfg.modules {
+            if let Some(src) = find_kernel_module(&modules_root, m) {
+                let rel = src.strip_prefix(&modules_root).unwrap_or(&src);
+                let dest = staging.join("lib").join("modules").join(rel);
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::copy(&src, &dest)?;
+            }
+        }
+
+        for b in &cfg.binaries {
+            if b.contains('/') || b.contains("..") {
+                return Err(MkinitcpioError::InvalidSpec(format!(
+                    "invalid binary name: {b}"
+                )));
+            }
+            if let Some(src) = resolve_on_path(b) {
+                let dest = staging.join("bin").join(b);
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::copy(&src, &dest)?;
+            }
+        }
+
+        for f in &cfg.files {
+            copy_config_file(f, &staging)?;
+        }
+
+        let algo = cfg.compression.as_deref().unwrap_or("zstd");
+        let img = image::build_initramfs(&staging, algo)?;
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(out, &img)?;
+        let _ = std::fs::remove_dir_all(&staging);
+        Ok(())
+    }
+
     /// Render a `.preset` file for systemd-based boot (Arch format).
     pub fn render_preset(&self, preset: &Preset) -> String {
         let img = preset.output_path.display();
@@ -386,6 +468,80 @@ impl MkinitcpioConfig {
     }
 }
 
+/// Recursively find a kernel module file by name under `root`.
+///
+/// Matches exact names and `<name>.ko*` variants (e.g. `ext4.ko.xz`).
+fn find_kernel_module(root: &Path, name: &str) -> Option<PathBuf> {
+    let needle = format!("{name}.ko");
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
+                if fname == name || fname.starts_with(&needle) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Resolve a command name to an absolute path via `PATH`.
+fn resolve_on_path(name: &str) -> Option<PathBuf> {
+    if name.contains('/') {
+        let p = PathBuf::from(name);
+        return p.is_file().then_some(p);
+    }
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let cand = dir.join(name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// Copy a `FILES` entry into the staging tree.
+///
+/// Accepts `src`, `src=dest`, or `src:dest`. The default destination
+/// is the source path minus its leading slash.
+fn copy_config_file(spec: &str, staging: &Path) -> Result<(), MkinitcpioError> {
+    let (src, dest) = if let Some((s, d)) = spec.split_once('=') {
+        (s.trim(), d.trim())
+    } else if let Some((s, d)) = spec.split_once(':') {
+        (s.trim(), d.trim())
+    } else {
+        let s = spec.trim();
+        (s, s.trim_start_matches('/'))
+    };
+    // Never let a destination escape the staging root.
+    let dest = dest.trim_start_matches('/');
+    if dest.split('/').any(|c| c == "..") {
+        return Err(MkinitcpioError::InvalidSpec(format!(
+            "FILES destination escapes staging root: {dest}"
+        )));
+    }
+    let src_path = PathBuf::from(src);
+    if !src_path.is_file() {
+        return Err(MkinitcpioError::InvalidSpec(format!(
+            "FILES entry not found: {src}"
+        )));
+    }
+    let dest_path = staging.join(dest);
+    if let Some(parent) = dest_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(&src_path, &dest_path)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,6 +604,46 @@ mod tests {
             dependencies: vec![],
         });
         assert_eq!(mgr.hooks_by_type(&HookType::Install).len(), 1);
+    }
+
+    #[test]
+    fn build_produces_cpio_image() {
+        let temp_dir = tempdir().unwrap();
+        // A FILES source and a registered hook script.
+        let src = temp_dir.path().join("init.conf");
+        std::fs::write(&src, b"init").unwrap();
+        let hook_script = temp_dir.path().join("myhook");
+        std::fs::write(&hook_script, b"#!/bin/sh\n").unwrap();
+
+        let mut mgr = MkinitcpioManager::new(temp_dir.path().join("state.json")).unwrap();
+        mgr.add_hook(Hook {
+            id: "myhook".to_string(),
+            name: "MyHook".to_string(),
+            kind: HookType::Install,
+            script_path: hook_script,
+            enabled: true,
+            dependencies: vec![],
+        });
+
+        let cfg = MkinitcpioConfig {
+            hooks: vec!["myhook".to_string()],
+            files: vec![format!("{}=/init", src.display())],
+            compression: Some("none".to_string()),
+            ..Default::default()
+        };
+        let out = temp_dir.path().join("initramfs.img");
+        mgr.build(&cfg, &out).unwrap();
+        let img = std::fs::read(&out).unwrap();
+        assert!(img.starts_with(b"070701"));
+        assert!(img.windows(8).any(|w| w == b"TRAILER!"));
+    }
+
+    #[test]
+    fn copy_config_file_rejects_missing_source() {
+        let temp_dir = tempdir().unwrap();
+        let staging = temp_dir.path().join("stage");
+        std::fs::create_dir_all(&staging).unwrap();
+        assert!(copy_config_file("/nonexistent/file", &staging).is_err());
     }
 
     #[test]

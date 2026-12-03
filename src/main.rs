@@ -1,4 +1,6 @@
-use sigmaos_mkinitcpio::{Compression, Hook, HookType, MkinitcpioManager, Preset};
+use sigmaos_mkinitcpio::{
+    Compression, Hook, HookType, MkinitcpioConfig, MkinitcpioManager, Preset,
+};
 use std::path::PathBuf;
 use std::process;
 
@@ -35,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
         eprintln!("Usage: {} <command> [args]", args[0]);
-        eprintln!("Commands: add-hook, remove-hook, list-hooks, add-preset, remove-preset, list-presets, default-hooks, path");
+        eprintln!("Commands: add-hook, remove-hook, list-hooks, add-preset, remove-preset, list-presets, default-hooks, build, path");
         process::exit(1);
     }
 
@@ -126,6 +128,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for h in &mgr.default_hooks {
                 println!("  {}", h);
             }
+        }
+        "build" => {
+            // build [--conf <mkinitcpio.conf>] [--out <image>]
+            let mut conf = std::env::var_os("SIGMAOS_MKINITCPIO_CONF")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/etc/mkinitcpio.conf"));
+            let mut out = PathBuf::from("initramfs.img");
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--conf" => {
+                        conf = PathBuf::from(&args[i + 1]);
+                        i += 2;
+                    }
+                    "--out" => {
+                        out = PathBuf::from(&args[i + 1]);
+                        i += 2;
+                    }
+                    other => {
+                        eprintln!("Unknown build option: {other}");
+                        process::exit(1);
+                    }
+                }
+            }
+            let text = std::fs::read_to_string(&conf)
+                .map_err(|e| format!("cannot read {}: {e}", conf.display()))?;
+            let cfg = MkinitcpioConfig::parse(&text);
+            mgr.build(&cfg, &out)?;
+            println!("Initramfs written to {}", out.display());
         }
         "path" => println!("{}", state_path().display()),
         _ => {
