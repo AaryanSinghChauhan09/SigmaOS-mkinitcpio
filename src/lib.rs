@@ -309,6 +309,7 @@ impl MkinitcpioManager {
         let _ = std::fs::remove_dir_all(&staging);
         std::fs::create_dir_all(&staging)?;
 
+        let mut hook_scripts: Vec<(String, PathBuf)> = Vec::new();
         for name in cfg.effective_hooks() {
             if name.contains('/') || name.split('/').any(|c| c == "..") {
                 return Err(MkinitcpioError::InvalidSpec(format!(
@@ -326,6 +327,7 @@ impl MkinitcpioManager {
                     std::fs::create_dir_all(parent)?;
                 }
                 std::fs::copy(&script, &dest)?;
+                hook_scripts.push((name.clone(), script));
             }
         }
 
@@ -360,6 +362,13 @@ impl MkinitcpioManager {
 
         for f in &cfg.files {
             copy_config_file(f, &staging)?;
+        }
+
+        // Run each hook's `.install` companion script — upstream
+        // mkinitcpio executes `build()` then `install()` from
+        // `<hook>.install` inside the staging tree.
+        for (name, script) in &hook_scripts {
+            run_hook_install(name, script, &staging)?;
         }
 
         let algo = cfg.compression.as_deref().unwrap_or("zstd");
@@ -542,6 +551,59 @@ fn copy_config_file(spec: &str, staging: &Path) -> Result<(), MkinitcpioError> {
     Ok(())
 }
 
+/// Locate a hook's `.install` companion script.
+///
+/// Upstream layout puts them in `../install/<hook>.install` relative
+/// to the hooks dir; a `<hook>.install` sibling is also accepted.
+fn find_hook_install(hook_name: &str, script: &Path) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(dir) = script.parent() {
+        candidates.push(dir.join(format!("{hook_name}.install")));
+        if let Some(parent) = dir.parent() {
+            candidates.push(parent.join("install").join(format!("{hook_name}.install")));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Run a hook's `.install` script inside the staging tree.
+///
+/// Sources the file and invokes `build()` then `install()` when those
+/// functions are defined (upstream mkinitcpio semantics). `KERNELVERSION`
+/// is passed through from the environment when set.
+fn run_hook_install(hook_name: &str, script: &Path, staging: &Path) -> Result<(), MkinitcpioError> {
+    let Some(install) = find_hook_install(hook_name, script) else {
+        return Ok(());
+    };
+    let status = std::process::Command::new("bash")
+        .arg("-c")
+        .arg(
+            "source \"$1\"; rc=0; \
+             if declare -F build >/dev/null; then build || rc=$?; fi; \
+             if declare -F install >/dev/null; then install || rc=$?; fi; \
+             exit $rc",
+        )
+        .arg("mkinitcpio-hook")
+        .arg(&install)
+        .current_dir(staging)
+        .status()
+        .map_err(|e| {
+            MkinitcpioError::InvalidSpec(format!(
+                "failed to run {}.install for hook {}: {e}",
+                hook_name,
+                install.display()
+            ))
+        })?;
+    if !status.success() {
+        return Err(MkinitcpioError::InvalidSpec(format!(
+            "hook {} .install script failed ({})",
+            hook_name,
+            install.display()
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -715,6 +777,65 @@ mod tests {
         // Assert
         let ids: Vec<&str> = plan.iter().map(|h| h.id.as_str()).collect();
         assert_eq!(ids, vec!["early", "install", "cleanup"]);
+    }
+
+    #[test]
+    fn hook_install_finds_sibling_and_install_dir() {
+        let tmp = tempdir().unwrap();
+        let hooks = tmp.path().join("hooks");
+        let install = tmp.path().join("install");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::create_dir_all(&install).unwrap();
+        let script = hooks.join("myhook");
+        std::fs::write(&script, "#!/bin/bash\n").unwrap();
+        // ../install layout wins when sibling absent.
+        assert!(find_hook_install("myhook", &script).is_none());
+        let inst = install.join("myhook.install");
+        std::fs::write(&inst, "build() { :; }\n").unwrap();
+        assert_eq!(find_hook_install("myhook", &script), Some(inst));
+        // Sibling .install also accepted.
+        let sib = hooks.join("otherhook.install");
+        let other = hooks.join("otherhook");
+        std::fs::write(&other, "x").unwrap();
+        std::fs::write(&sib, "install() { :; }\n").unwrap();
+        assert_eq!(find_hook_install("otherhook", &other), Some(sib));
+    }
+
+    #[test]
+    fn hook_install_runs_build_and_install_in_staging() {
+        let tmp = tempdir().unwrap();
+        let staging = tmp.path().join("stage");
+        std::fs::create_dir_all(&staging).unwrap();
+        let script = tmp.path().join("hook");
+        std::fs::write(&script, "#!/bin/bash\n").unwrap();
+        let inst = tmp.path().join("hook.install");
+        std::fs::write(
+            &inst,
+            "build() { echo built > build-marker; }\n\
+             install() { mkdir -p lib; echo installed > lib/marker; }\n",
+        )
+        .unwrap();
+        run_hook_install("hook", &script, &staging).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(staging.join("build-marker")).unwrap(),
+            "built\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(staging.join("lib/marker")).unwrap(),
+            "installed\n"
+        );
+    }
+
+    #[test]
+    fn hook_install_propagates_failure() {
+        let tmp = tempdir().unwrap();
+        let staging = tmp.path().join("stage");
+        std::fs::create_dir_all(&staging).unwrap();
+        let script = tmp.path().join("hook");
+        std::fs::write(&script, "x").unwrap();
+        let inst = tmp.path().join("hook.install");
+        std::fs::write(&inst, "build() { return 3; }\n").unwrap();
+        assert!(run_hook_install("hook", &script, &staging).is_err());
     }
 
     #[test]
