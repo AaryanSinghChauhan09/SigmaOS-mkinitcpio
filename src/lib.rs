@@ -5,7 +5,6 @@
 
 #![forbid(unsafe_code)]
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -119,13 +118,22 @@ impl MkinitcpioManager {
             }
             let content = fs::read_to_string(&state_path)?;
             if let Ok(p) = serde_json::from_str::<Persist>(&content) {
-                for h in p.hooks { hooks.insert(h.id.clone(), h); }
-                for pr in p.presets { presets.insert(pr.id.clone(), pr); }
+                for h in p.hooks {
+                    hooks.insert(h.id.clone(), h);
+                }
+                for pr in p.presets {
+                    presets.insert(pr.id.clone(), pr);
+                }
                 default_hooks = p.default_hooks;
             }
         }
 
-        Ok(Self { hooks, presets, default_hooks, state_path })
+        Ok(Self {
+            hooks,
+            presets,
+            default_hooks,
+            state_path,
+        })
     }
 
     pub fn save(&self) -> Result<(), MkinitcpioError> {
@@ -135,8 +143,14 @@ impl MkinitcpioManager {
             presets: Vec<&'a Preset>,
             default_hooks: &'a [String],
         }
-        if let Some(parent) = self.state_path.parent() { fs::create_dir_all(parent)?; }
-        let p = Persist { hooks: self.hooks.values().collect(), presets: self.presets.values().collect(), default_hooks: &self.default_hooks };
+        if let Some(parent) = self.state_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let p = Persist {
+            hooks: self.hooks.values().collect(),
+            presets: self.presets.values().collect(),
+            default_hooks: &self.default_hooks,
+        };
         fs::write(&self.state_path, serde_json::to_string_pretty(&p)?)?;
         Ok(())
     }
@@ -146,7 +160,9 @@ impl MkinitcpioManager {
     }
 
     pub fn remove_hook(&mut self, id: &str) -> Result<(), MkinitcpioError> {
-        self.hooks.remove(id).ok_or_else(|| MkinitcpioError::HookNotFound(id.to_string()))?;
+        self.hooks
+            .remove(id)
+            .ok_or_else(|| MkinitcpioError::HookNotFound(id.to_string()))?;
         Ok(())
     }
 
@@ -155,7 +171,9 @@ impl MkinitcpioManager {
     }
 
     pub fn remove_preset(&mut self, id: &str) -> Result<(), MkinitcpioError> {
-        self.presets.remove(id).ok_or_else(|| MkinitcpioError::PresetNotFound(id.to_string()))?;
+        self.presets
+            .remove(id)
+            .ok_or_else(|| MkinitcpioError::PresetNotFound(id.to_string()))?;
         Ok(())
     }
 
@@ -173,6 +191,177 @@ impl MkinitcpioManager {
 
     pub fn enabled_hooks(&self) -> Vec<&Hook> {
         self.hooks.values().filter(|h| h.enabled).collect()
+    }
+
+    /// Ordered hook execution plan for a preset's hook list.
+    ///
+    /// Orders by lifecycle phase (early → preinstall → install →
+    /// postinstall → cleanup) and topologically sorts within/across
+    /// phases by declared dependencies. Unknown hook names fail fast.
+    pub fn build_plan(&self, preset: &Preset) -> Result<Vec<&Hook>, MkinitcpioError> {
+        let phase_rank = |k: &HookType| match k {
+            HookType::Early => 0,
+            HookType::PreInstall => 1,
+            HookType::Install => 2,
+            HookType::PostInstall => 3,
+            HookType::Cleanup => 4,
+        };
+        let mut selected: Vec<&Hook> = Vec::new();
+        for name in &preset.hooks {
+            selected.push(
+                self.hooks
+                    .get(name)
+                    .ok_or_else(|| MkinitcpioError::HookNotFound(name.clone()))?,
+            );
+        }
+        // Hooks execute in lifecycle phase order regardless of the
+        // order they appear in the preset; within a phase, declared
+        // dependencies must run first. Repeatedly pick the eligible
+        // hook with the smallest (phase, preset position).
+        let pos: std::collections::BTreeMap<&str, usize> = selected
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (h.id.as_str(), i))
+            .collect();
+        let mut done: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut plan: Vec<&Hook> = Vec::new();
+        let mut remaining: Vec<&Hook> = selected;
+        while !remaining.is_empty() {
+            let mut best_idx: Option<usize> = None;
+            for (i, h) in remaining.iter().enumerate() {
+                let deps_met = h
+                    .dependencies
+                    .iter()
+                    .all(|d| done.contains(d) || !self.hooks.contains_key(d));
+                if !deps_met {
+                    continue;
+                }
+                let better = match best_idx {
+                    None => true,
+                    Some(b) => {
+                        let bh = remaining[b];
+                        (phase_rank(&h.kind), pos[h.id.as_str()])
+                            < (phase_rank(&bh.kind), pos[bh.id.as_str()])
+                    }
+                };
+                if better {
+                    best_idx = Some(i);
+                }
+            }
+            match best_idx {
+                Some(i) => {
+                    let h = remaining.remove(i);
+                    done.insert(h.id.clone());
+                    plan.push(h);
+                }
+                None => {
+                    let stuck = remaining
+                        .iter()
+                        .map(|h| h.id.clone())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(MkinitcpioError::HookNotFound(format!(
+                        "dependency cycle among hooks: {stuck}"
+                    )));
+                }
+            }
+        }
+        Ok(plan)
+    }
+
+    /// Render a `.preset` file for systemd-based boot (Arch format).
+    pub fn render_preset(&self, preset: &Preset) -> String {
+        let img = preset.output_path.display();
+        let fallback = preset
+            .output_path
+            .with_file_name(format!("{}-fallback.img", preset.kernel_version));
+        format!(
+            "# mkinitcpio preset for {}\n\
+             ALL_config={conf}\n\
+             ALL_kver={kver}\n\
+             PRESETS=('{id}' '{id}-fallback')\n\n\
+             '{id}'_config='{conf}'\n\
+             '{id}'_image='{img}'\n\n\
+             '{id}-fallback'_config='{conf}'\n\
+             '{id}-fallback'_image='{fb}'\n",
+            preset.name,
+            conf = preset.config_file.display(),
+            kver = preset.kernel_version,
+            id = preset.id,
+            img = img,
+            fb = fallback.display(),
+        )
+    }
+}
+
+/// Parsed `mkinitcpio.conf`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MkinitcpioConfig {
+    /// HOOKS=(base udev ...)
+    pub hooks: Vec<String>,
+    /// MODULES=(...)
+    pub modules: Vec<String>,
+    /// BINARIES=(...)
+    pub binaries: Vec<String>,
+    /// FILES=(...)
+    pub files: Vec<String>,
+    /// COMPRESSION="zstd" etc.
+    pub compression: Option<String>,
+    /// HOOKS override via `HOOKS=(` only; `!` prefix excludes.
+    pub excludes: Vec<String>,
+}
+
+impl MkinitcpioConfig {
+    /// Parse mkinitcpio.conf syntax: `KEY=(a b c)` arrays and
+    /// `KEY=value` scalars; `#` comments; `!hook` exclusions.
+    pub fn parse(text: &str) -> Self {
+        let mut cfg = MkinitcpioConfig::default();
+        for raw in text.lines() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Some((key, val)) = line.split_once('=') else {
+                continue;
+            };
+            let key = key.trim().to_ascii_uppercase();
+            let val = val.trim();
+            let items: Vec<String> = if val.starts_with('(') && val.ends_with(')') {
+                val[1..val.len() - 1]
+                    .split_whitespace()
+                    .map(|s| s.trim_matches('"').trim_matches('\'').to_string())
+                    .collect()
+            } else {
+                vec![val.trim_matches('"').trim_matches('\'').to_string()]
+            };
+            match key.as_str() {
+                "HOOKS" => {
+                    for i in items {
+                        if let Some(ex) = i.strip_prefix('!') {
+                            cfg.excludes.push(ex.to_string());
+                        } else {
+                            cfg.hooks.push(i);
+                        }
+                    }
+                }
+                "MODULES" => cfg.modules = items,
+                "BINARIES" => cfg.binaries = items,
+                "FILES" => cfg.files = items,
+                "COMPRESSION" => cfg.compression = items.into_iter().next(),
+                _ => {}
+            }
+        }
+        cfg
+    }
+
+    /// Effective hook list: configured hooks minus exclusions, plus
+    /// any hooks referenced only via `!` removal already handled.
+    pub fn effective_hooks(&self) -> Vec<String> {
+        self.hooks
+            .iter()
+            .filter(|h| !self.excludes.contains(h))
+            .cloned()
+            .collect()
     }
 }
 
@@ -256,5 +445,97 @@ mod tests {
         mgr.save().unwrap();
         let loaded = MkinitcpioManager::new(path).unwrap();
         assert_eq!(loaded.hooks.len(), 1);
+    }
+
+    fn hook(id: &str, kind: HookType, deps: &[&str]) -> Hook {
+        Hook {
+            id: id.to_string(),
+            name: id.to_string(),
+            kind,
+            script_path: PathBuf::from(format!("/usr/lib/initcpio/hooks/{id}")),
+            enabled: true,
+            dependencies: deps.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn preset(hooks: &[&str]) -> Preset {
+        Preset {
+            id: "default".to_string(),
+            name: "Default".to_string(),
+            kernel_version: "6.1.0".to_string(),
+            hooks: hooks.iter().map(|s| s.to_string()).collect(),
+            compression: Compression::Zstd,
+            output_path: PathBuf::from("/boot/initramfs-linux.img"),
+            config_file: PathBuf::from("/etc/mkinitcpio.conf"),
+        }
+    }
+
+    #[test]
+    fn config_parse_arrays_and_comments() {
+        // Arrange
+        let text = "# comment\nHOOKS=(base udev !btrfs-filesystems)\nMODULES=(nvme)\nCOMPRESSION=\"zstd\"\n";
+        // Act
+        let cfg = MkinitcpioConfig::parse(text);
+        // Assert
+        assert_eq!(cfg.hooks, vec!["base".to_string(), "udev".to_string()]);
+        assert_eq!(cfg.excludes, vec!["btrfs-filesystems".to_string()]);
+        assert_eq!(cfg.modules, vec!["nvme".to_string()]);
+        assert_eq!(cfg.compression.as_deref(), Some("zstd"));
+        assert_eq!(cfg.effective_hooks().len(), 2);
+    }
+
+    #[test]
+    fn build_plan_orders_by_phase_not_preset_order() {
+        // Arrange: preset lists cleanup first — plan must still run it last
+        let temp_dir = tempdir().unwrap();
+        let mut mgr = MkinitcpioManager::new(temp_dir.path().join("m.json")).unwrap();
+        mgr.add_hook(hook("early", HookType::Early, &[]));
+        mgr.add_hook(hook("install", HookType::Install, &["early"]));
+        mgr.add_hook(hook("cleanup", HookType::Cleanup, &[]));
+        let p = preset(&["cleanup", "install", "early"]);
+        // Act
+        let plan = mgr.build_plan(&p).unwrap();
+        // Assert
+        let ids: Vec<&str> = plan.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids, vec!["early", "install", "cleanup"]);
+    }
+
+    #[test]
+    fn build_plan_rejects_unknown_hook() {
+        // Arrange
+        let temp_dir = tempdir().unwrap();
+        let mgr = MkinitcpioManager::new(temp_dir.path().join("m.json")).unwrap();
+        // Act & Assert
+        assert!(matches!(
+            mgr.build_plan(&preset(&["ghost"])),
+            Err(MkinitcpioError::HookNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn build_plan_detects_dep_cycle() {
+        // Arrange
+        let temp_dir = tempdir().unwrap();
+        let mut mgr = MkinitcpioManager::new(temp_dir.path().join("m.json")).unwrap();
+        mgr.add_hook(hook("x", HookType::Install, &["y"]));
+        mgr.add_hook(hook("y", HookType::Install, &["x"]));
+        // Act & Assert
+        assert!(matches!(
+            mgr.build_plan(&preset(&["x", "y"])),
+            Err(MkinitcpioError::HookNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn render_preset_produces_arch_format() {
+        // Arrange
+        let temp_dir = tempdir().unwrap();
+        let mgr = MkinitcpioManager::new(temp_dir.path().join("m.json")).unwrap();
+        // Act
+        let out = mgr.render_preset(&preset(&["base"]));
+        // Assert
+        assert!(out.contains("PRESETS=('default' 'default-fallback')"));
+        assert!(out.contains("'default'_image='/boot/initramfs-linux.img'"));
+        assert!(out.contains("ALL_kver=6.1.0"));
     }
 }

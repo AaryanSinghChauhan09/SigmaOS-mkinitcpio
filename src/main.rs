@@ -43,7 +43,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     match args[1].as_str() {
         "add-hook" => {
-            if args.len() < 6 { eprintln!("Usage: {} add-hook <id> <name> <type> <script>", args[0]); process::exit(1); }
+            if args.len() < 6 {
+                eprintln!("Usage: {} add-hook <id> <name> <type> <script>", args[0]);
+                process::exit(1);
+            }
             let hook = Hook {
                 id: args[2].clone(),
                 name: args[3].clone(),
@@ -57,23 +60,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("Hook added");
         }
         "remove-hook" => {
-            if args.len() < 3 { eprintln!("Usage: {} remove-hook <id>", args[0]); process::exit(1); }
+            if args.len() < 3 {
+                eprintln!("Usage: {} remove-hook <id>", args[0]);
+                process::exit(1);
+            }
             mgr.remove_hook(&args[2])?;
             mgr.save()?;
             println!("Hook removed");
         }
         "list-hooks" => {
             for h in mgr.hooks.values() {
-                println!("{} {} - {:?} - enabled: {}", h.id, h.name, h.kind, h.enabled);
+                println!(
+                    "{} {} - {:?} - enabled: {}",
+                    h.id, h.name, h.kind, h.enabled
+                );
             }
         }
         "add-preset" => {
-            if args.len() < 9 { eprintln!("Usage: {} add-preset <id> <name> <kernel> <output> <config> <compression>", args[0]); process::exit(1); }
+            if args.len() < 9 {
+                eprintln!(
+                    "Usage: {} add-preset <id> <name> <kernel> <output> <config> <compression>",
+                    args[0]
+                );
+                process::exit(1);
+            }
             let preset = Preset {
                 id: args[2].clone(),
                 name: args[3].clone(),
                 kernel_version: args[4].clone(),
-                hooks: args.get(5).map(|s| s.split(',').map(|x| x.to_string()).collect()).unwrap_or_default(),
+                hooks: args
+                    .get(5)
+                    .map(|s| s.split(',').map(|x| x.to_string()).collect())
+                    .unwrap_or_default(),
                 compression: parse_compression(&args[6]),
                 output_path: PathBuf::from(&args[7]),
                 config_file: PathBuf::from(&args[8]),
@@ -83,14 +101,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("Preset added");
         }
         "remove-preset" => {
-            if args.len() < 3 { eprintln!("Usage: {} remove-preset <id>", args[0]); process::exit(1); }
+            if args.len() < 3 {
+                eprintln!("Usage: {} remove-preset <id>", args[0]);
+                process::exit(1);
+            }
             mgr.remove_preset(&args[2])?;
             mgr.save()?;
             println!("Preset removed");
         }
         "list-presets" => {
             for p in mgr.presets.values() {
-                println!("{} {} - kernel: {} - {:?} - {}", p.id, p.name, p.kernel_version, p.compression, p.output_path.display());
+                println!(
+                    "{} {} - kernel: {} - {:?} - {}",
+                    p.id,
+                    p.name,
+                    p.kernel_version,
+                    p.compression,
+                    p.output_path.display()
+                );
             }
         }
         "default-hooks" => {
