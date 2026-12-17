@@ -14,3 +14,7 @@ cargo test
 - GPL-3.0-or-later.
 - SigmaOS identity only.
 - Docs live in the GitHub Wiki.
+
+## Repository Skill
+
+- Read `.agents/skills/sigmaos-mkinitcpio-maintenance/SKILL.md` before changing code, tests, manifests, or documentation.
