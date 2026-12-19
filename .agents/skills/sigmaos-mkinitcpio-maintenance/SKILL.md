@@ -1,6 +1,6 @@
 ---
 name: sigmaos-mkinitcpio-maintenance
-description: Maintain SigmaOS-mkinitcpio (system): Initramfs generation with hooks
+description: "Maintain SigmaOS-mkinitcpio (system): Initramfs generation with hooks"
 ---
 
 # SigmaOS-mkinitcpio Maintenance & Parity Skill
