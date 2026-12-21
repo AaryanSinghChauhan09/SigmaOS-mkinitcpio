@@ -8,7 +8,7 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-mkinitcpio
 - **Description:** Initramfs generation with hooks
-- **Implementation:** Rust crate — 3 source file(s), ~1469 LOC
+- **Implementation:** Rust — 4 source file(s), ~1496 LOC + 1 shell script(s), ~77 LOC
 - **Language:** rust · **Maturity:** unknown
 - **Tests:** `tests/` present · **CI workflows:** 2
 - **Last commit:** docs: sync AGENTS.md skills and add missing wiki Home.md (2026-12-20)
