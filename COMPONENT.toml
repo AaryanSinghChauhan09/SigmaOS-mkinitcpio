@@ -7,3 +7,6 @@ category = "system"
 provides = ["initramfs-hooks", "compression", "presets"]
 depends = []
 entrypoint = "sigmaos-mkinitcpio"
+
+[maturity]
+status = "implemented"
