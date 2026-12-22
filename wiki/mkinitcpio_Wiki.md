@@ -6,7 +6,7 @@ Initramfs generation with hooks
 
 SigmaOS-mkinitcpio is a SigmaOS component. **Category:** system
 
-**Provides:** (none declared)
+**Provides:** `sigmaos-mkinitcpio`
 
 **Depends on:** (none)
 

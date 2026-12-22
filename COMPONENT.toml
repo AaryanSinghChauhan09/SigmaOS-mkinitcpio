@@ -8,5 +8,9 @@ provides = ["initramfs-hooks", "compression", "presets"]
 depends = []
 entrypoint = "sigmaos-mkinitcpio"
 
+[contract]
+provides = ["sigmaos-mkinitcpio"]
+depends_on = []
+
 [maturity]
 status = "implemented"
