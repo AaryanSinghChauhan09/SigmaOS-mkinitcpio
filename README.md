@@ -27,5 +27,5 @@ sigmaos-mkinitcpio path
 ## See Also
 
 - [SigmaOS-initramfs](https://github.com/AaryanSinghChauhan09/SigmaOS-initramfs)
-- [SigmaOS-dracut](https://github.com/AaryanSinghChauhan09/SigmaOS-dracut)
-- [SigmaOS-kernel](https://github.com/AaryanSinghChauhan09/SigmaOS-kernel)
+- [SigmaOS-dracut](https://github.com/AaryanSinghChauhan09/SigmaOS-dracut) — dracut multicall CLI - backend dispatch over system tools
+- [SigmaOS-kernel](https://github.com/AaryanSinghChauhan09/SigmaOS-kernel) — Kernel component for SigmaOS — currently a minimal scaffold; see STATUS.md for maturity
