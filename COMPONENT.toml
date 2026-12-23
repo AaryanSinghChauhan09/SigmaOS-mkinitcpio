@@ -5,12 +5,10 @@ version = "0.1.0"
 language = "rust"
 license = "GPL-3.0-or-later"
 category = "system"
-provides = ["initramfs-hooks", "compression", "presets"]
-depends = []
 entrypoint = "sigmaos-mkinitcpio"
 
 [contract]
-provides = ["sigmaos-mkinitcpio"]
+provides = ["sigmaos-mkinitcpio", "initramfs-hooks", "compression", "presets"]
 depends_on = []
 
 [maturity]
