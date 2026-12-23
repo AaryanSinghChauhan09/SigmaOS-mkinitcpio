@@ -2,6 +2,7 @@
 name = "SigmaOS-mkinitcpio"
 description = "Initramfs generation with hooks"
 version = "0.1.0"
+language = "rust"
 license = "GPL-3.0-or-later"
 category = "system"
 provides = ["initramfs-hooks", "compression", "presets"]
@@ -14,3 +15,4 @@ depends_on = []
 
 [maturity]
 status = "Implemented"
+test_evidence = "component-ci workflow runs fmt/clippy/build/test"
