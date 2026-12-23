@@ -13,4 +13,4 @@ provides = ["sigmaos-mkinitcpio"]
 depends_on = []
 
 [maturity]
-status = "implemented"
+status = "Implemented"
