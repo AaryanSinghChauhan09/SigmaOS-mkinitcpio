@@ -4,7 +4,7 @@ description = "Initramfs generation with hooks"
 version = "0.1.0"
 language = "rust"
 license = "GPL-3.0-or-later"
-category = "system"
+category = "Components"
 entrypoint = "sigmaos-mkinitcpio"
 
 [contract]
