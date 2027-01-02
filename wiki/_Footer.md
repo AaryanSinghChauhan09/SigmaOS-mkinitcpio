@@ -1,0 +1,1 @@
+**SigmaOS-mkinitcpio** · [Repository](https://github.com/AaryanSinghChauhan09/SigmaOS-mkinitcpio) · [Issues](https://github.com/AaryanSinghChauhan09/SigmaOS-mkinitcpio/issues) · [SigmaOS Wiki](https://github.com/AaryanSinghChauhan09/SigmaOS/wiki)
