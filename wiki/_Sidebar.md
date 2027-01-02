@@ -1,6 +1,7 @@
 ## SigmaOS-mkinitcpio
 
 - [Home](Home.md)
+- [Development-Plan](Development-Plan.md) — SigmaOS-mkinitcpio — Development Plan
 - [mkinitcpio_Wiki](mkinitcpio_Wiki.md) — SigmaOS-mkinitcpio Component Wiki
 
 ## Fleet
